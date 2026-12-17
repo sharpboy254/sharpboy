@@ -48,6 +48,7 @@ export default class LoadModalStore {
             refreshStrategies: action.bound,
             loadStrategyToBuilder: action.bound,
             refreshStrategiesTheme: action.bound,
+            handleLocalFile: action.bound,
             handleFileChange: action.bound,
             loadFileFromRecent: action.bound,
             loadFileFromLocal: action.bound,
@@ -359,6 +360,18 @@ export default class LoadModalStore {
         }
     };
 
+    handleLocalFile = (file: File, drop_event: DragEvent | null = null): boolean => {
+        this.imported_strategy_type = 'pending';
+        this.upload_id = uuidv4();
+
+        if (!file.name.toLowerCase().endsWith('.xml')) return false;
+
+        this.setLoadedLocalFile(file);
+        this.getDashboardStrategies();
+        this.readFile(true, drop_event, file);
+        return true;
+    };
+
     onActiveIndexChange = (): void => {
         this.setOpenButtonDisabled(true);
         if (this.tab_name === tabs_title.TAB_RECENT) {
@@ -403,33 +416,35 @@ export default class LoadModalStore {
         event: React.MouseEvent | React.FormEvent<HTMLFormElement> | DragEvent,
         is_body = true
     ): boolean => {
-        this.imported_strategy_type = 'pending';
-        this.upload_id = uuidv4();
-        let files;
+        let file: File | undefined;
         if (event.type === 'drop') {
             event.stopPropagation();
             event.preventDefault();
-            ({ files } = event.dataTransfer as DragEvent);
+            file = (event.dataTransfer as DragEvent).files?.[0];
         } else {
-            ({ files } = event.target);
+            file = (event.target as HTMLInputElement).files?.[0];
         }
 
-        const [file] = files;
+        if (!file) return false;
 
         if (!is_body) {
-            if (file.name.includes('xml')) {
-                this.setLoadedLocalFile(file);
-                this.getDashboardStrategies();
-            } else {
-                return false;
+            const is_supported = this.handleLocalFile(file, event.type === 'drop' ? (event as DragEvent) : null);
+            if (event.type !== 'drop' && event.target instanceof HTMLInputElement) {
+                event.target.value = '';
             }
+            return is_supported;
         }
+
+        this.imported_strategy_type = 'pending';
+        this.upload_id = uuidv4();
         this.readFile(!is_body, event as DragEvent, file);
-        (event.target as HTMLInputElement).value = '';
+        if (event.type !== 'drop' && event.target instanceof HTMLInputElement) {
+            event.target.value = '';
+        }
         return true;
     };
 
-    readFile = (is_preview: boolean, drop_event: DragEvent, file: File): void => {
+    readFile = (is_preview: boolean, drop_event: DragEvent | null, file: File): void => {
         const reader = new FileReader();
         const file_name = file?.name.replace(/\.[^/.]+$/, '') || '';
 
