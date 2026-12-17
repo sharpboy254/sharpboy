@@ -7,6 +7,18 @@ import { pluginSass } from '@rsbuild/plugin-sass';
 // Heroku's build doesn't surface it otherwise; a missing file is a no-op.
 loadEnv({ mode: 'production' });
 
+const derivEnv = process.env.NEXT_PUBLIC_DERIV_ENV;
+if (derivEnv && !['production', 'preview', 'staging'].includes(derivEnv)) {
+  throw new Error('Invalid NEXT_PUBLIC_DERIV_ENV. Use "production", "preview", or "staging".');
+}
+
+const derivAppId = process.env.NEXT_PUBLIC_DERIV_APP_ID;
+if (derivAppId && /^pat_/i.test(derivAppId)) {
+  throw new Error(
+    'Invalid NEXT_PUBLIC_DERIV_APP_ID. Use the OAuth client ID from Deriv App Registration, never an API token.'
+  );
+}
+
 const isStaticBuild = process.env.NEXT_PUBLIC_APP_BUILD === 'true';
 
 // Resolve smartcharts from wherever the package actually lives so the asset

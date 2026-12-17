@@ -54,7 +54,11 @@ const AppContent = observer(() => {
     useEffect(() => {
         if (isPreviewMode()) return;
         if (!process.env.NEXT_PUBLIC_DERIV_APP_ID) {
-            botNotification(localize('Waiting for environment variables to be set…'), undefined, { type: 'warning' });
+            botNotification(
+                localize('Login is disabled: set NEXT_PUBLIC_DERIV_APP_ID, then restart the dev server or rebuild the site.'),
+                undefined,
+                { type: 'warning' }
+            );
         }
     }, []);
 
@@ -82,6 +86,23 @@ const AppContent = observer(() => {
         } else if (connectionStatus !== CONNECTION_STATUS.OPENED) {
             common.setSocketOpened(false);
         }
+    }, [common, connectionStatus]);
+
+    useEffect(() => {
+        if (connectionStatus === CONNECTION_STATUS.OPENED) return undefined;
+
+        const timeoutId = setTimeout(() => {
+            if (connectionStatus !== CONNECTION_STATUS.OPENED) {
+                common.showError({
+                    header: localize('Unable to connect to Deriv'),
+                    message: localize(
+                        'The Deriv connection did not open. Check the app ID, environment setting, and registered redirect URL, then refresh.'
+                    ),
+                });
+            }
+        }, 20000);
+
+        return () => clearTimeout(timeoutId);
     }, [common, connectionStatus]);
 
     const { current_language } = common;
@@ -141,9 +162,21 @@ const AppContent = observer(() => {
         const retrieveActiveSymbols = () => {
             const { active_symbols } = ApiHelpers.instance;
 
-            active_symbols.retrieveActiveSymbols(true).then(() => {
-                setIsLoading(false);
-            });
+            active_symbols
+                .retrieveActiveSymbols(true)
+                .then(() => {
+                    if (active_symbols.has_initialization_error) {
+                        throw new Error('Deriv did not return any active symbols');
+                    }
+                    setIsLoading(false);
+                })
+                .catch(error => {
+                    console.error('Failed to initialize active symbols:', error);
+                    common.showError({
+                        header: localize('Unable to load trading markets'),
+                        message: localize('The Deriv API did not return trading markets. Check your connection and refresh.'),
+                    });
+                });
         };
 
         if (ApiHelpers?.instance?.active_symbols) {

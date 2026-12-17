@@ -40,7 +40,7 @@ interface OTPResponse {
  *
  * This service manages:
  * - Fetching account list from derivatives/accounts endpoint
- * - Storing accounts in sessionStorage
+ * - Persisting accounts in localStorage for session restoration
  * - Fetching OTP and WebSocket URL for specific accounts
  * - Managing default account selection
  * - Singleton pattern to prevent duplicate API calls
@@ -69,20 +69,20 @@ export class DerivWSAccountsService {
     }
 
     /**
-     * Stores accounts list in sessionStorage
+     * Stores accounts list in localStorage so it survives refreshes and new tabs
      * @param accounts Array of DerivAccount objects
      */
     static storeAccounts(accounts: DerivAccount[]): void {
-        sessionStorage.setItem('deriv_accounts', JSON.stringify(accounts));
+        localStorage.setItem('deriv_accounts', JSON.stringify(accounts));
     }
 
     /**
-     * Retrieves accounts list from sessionStorage
+     * Retrieves the persisted accounts list
      * @returns Array of DerivAccount objects or null if not found
      */
     static getStoredAccounts(): DerivAccount[] | null {
         try {
-            const accountsStr = sessionStorage.getItem('deriv_accounts');
+            const accountsStr = localStorage.getItem('deriv_accounts');
             if (!accountsStr) {
                 return null;
             }
@@ -106,10 +106,10 @@ export class DerivWSAccountsService {
     }
 
     /**
-     * Clears stored accounts from sessionStorage
+     * Clears persisted accounts
      */
     static clearStoredAccounts(): void {
-        sessionStorage.removeItem('deriv_accounts');
+        localStorage.removeItem('deriv_accounts');
     }
 
     /**

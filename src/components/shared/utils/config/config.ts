@@ -26,9 +26,15 @@ export const STAGING_DOMAINS = {
 } as const;
 
 // WebSocket server URLs
+const getWebSocketUrl = (baseUrl: string) => {
+    const url = new URL(`${baseUrl}options/ws/public`);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return url.toString();
+};
+
 export const WS_SERVERS = {
-    STAGING: `${brandConfig.platform.derivws.url.staging}options/ws/public`,
-    PRODUCTION: `${brandConfig.platform.derivws.url.production}options/ws/public`,
+    STAGING: getWebSocketUrl(brandConfig.platform.derivws.url.staging),
+    PRODUCTION: getWebSocketUrl(brandConfig.platform.derivws.url.production),
 } as const;
 
 // =============================================================================
