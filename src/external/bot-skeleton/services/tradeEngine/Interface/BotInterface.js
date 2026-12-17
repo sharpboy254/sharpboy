@@ -2,7 +2,7 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { createDetails } from '../utils/helpers';
 
 const getBotInterface = tradeEngine => {
-    const getDetail = i => createDetails(tradeEngine.data.contract)[i];
+    const getDetail = i => createDetails(tradeEngine.currentSettlementContract || tradeEngine.data.contract)[i];
 
     return {
         init: (...args) => tradeEngine.init(...args),
@@ -18,6 +18,15 @@ const getBotInterface = tradeEngine => {
         isResult: result => getDetail(10) === result,
         isTradeAgain: result => globalObserver.emit('bot.trade_again', result),
         readDetails: i => getDetail(i - 1),
+        canUseConcurrentTrades: () => tradeEngine.canUseConcurrentTrades(),
+        waitForConcurrentEvent: () => tradeEngine.waitForConcurrentEvent(),
+        beginConcurrentTick: event => tradeEngine.beginConcurrentTick(event),
+        endConcurrentTick: () => tradeEngine.endConcurrentTick(),
+        shouldStopConcurrentTrading: () => tradeEngine.shouldStopConcurrentTrading(),
+        shouldExitConcurrentLoop: () => tradeEngine.shouldExitConcurrentLoop(),
+        stopConcurrentTrading: () => tradeEngine.stopConcurrentTrading(),
+        setConcurrentSettlement: contractId => tradeEngine.setConcurrentSettlement(contractId),
+        finishConcurrentSettlement: contractId => tradeEngine.finishConcurrentSettlement(contractId),
     };
 };
 

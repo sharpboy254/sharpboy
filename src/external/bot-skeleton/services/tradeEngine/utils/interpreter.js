@@ -63,7 +63,9 @@ const Interpreter = () => {
         }
     }
 
-    function createAsync(js_interpreter, func) {
+    function createAsync(js_interpreter, func, shouldNotWait = () => false) {
+        const activeScope = $scope;
+        const activeBot = bot;
         const asyncFunc = (...args) => {
             const callback = args.pop();
 
@@ -75,7 +77,37 @@ const Interpreter = () => {
             const function_args = first_defined_arg_idx < 0 ? [] : reversed_args.slice(first_defined_arg_idx).reverse();
             // End of workaround
 
-            func(...function_args.map(arg => js_interpreter.pseudoToNative(arg)))
+            const nativeArgs = function_args.map(arg => js_interpreter.pseudoToNative(arg));
+            const result = func(...nativeArgs);
+
+            if (shouldNotWait()) {
+                Promise.resolve(result).catch(e => {
+                    if (
+                        $scope !== activeScope ||
+                        activeScope.stopped ||
+                        activeScope.is_error_triggered ||
+                        activeBot.tradeEngine.concurrentTradingStopped
+                    ) {
+                        return;
+                    }
+                    activeScope.observer.emit('Error', e.error || e);
+                });
+                Promise.resolve().then(() => {
+                    if (
+                        $scope !== activeScope ||
+                        interpreter !== js_interpreter ||
+                        activeScope.stopped ||
+                        activeScope.is_error_triggered
+                    ) {
+                        return;
+                    }
+                    callback(js_interpreter.nativeToPseudo(undefined));
+                    loop();
+                });
+                return;
+            }
+
+            Promise.resolve(result)
                 .then(rv => {
                     callback(js_interpreter.nativeToPseudo(rv));
                     loop();
@@ -129,7 +161,12 @@ const Interpreter = () => {
         js_interpreter.setProperty(
             pseudo_bot_interface,
             'purchase',
-            createAsync(js_interpreter, bot_interface.purchase)
+            createAsync(js_interpreter, bot_interface.purchase, bot_interface.canUseConcurrentTrades)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'waitForConcurrentEvent',
+            createAsync(js_interpreter, bot_interface.waitForConcurrentEvent)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
@@ -162,6 +199,23 @@ const Interpreter = () => {
     async function stop() {
         return new Promise((resolve, reject) => {
             try {
+                if (bot.tradeEngine.concurrentTradeMode) {
+                    api_base.is_stopping = true;
+                    bot.tradeEngine.stopConcurrentTrading();
+                    bot.tradeEngine
+                        .waitForConcurrentContracts()
+                        .then(() => terminateSession())
+                        .then(() => {
+                            api_base.is_stopping = false;
+                            resolve();
+                        })
+                        .catch(error => {
+                            api_base.is_stopping = false;
+                            reject(error);
+                        });
+                    return;
+                }
+
                 const global_timeouts = globalObserver.getState('global_timeouts') ?? [];
                 const is_timeouts_cancellable = Object.keys(global_timeouts).every(
                     timeout => global_timeouts[timeout].is_cancellable

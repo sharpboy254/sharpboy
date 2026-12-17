@@ -75,6 +75,16 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.subscription_id_for_accumulators = null;
         this.is_proposal_requested_for_accumulators = false;
         this.store = createStore(rootReducer, applyMiddleware(thunk));
+        this.allowConcurrentTickTrades = false;
+        this.concurrentTradeMode = false;
+        this.concurrentTradingStopped = false;
+        this.concurrentEvents = [];
+        this.concurrentEventWaiters = [];
+        this.openConcurrentContracts = new Map();
+        this.concurrentContractWaiters = [];
+        this.pendingConcurrentSettlements = 0;
+        this.pendingConcurrentPurchases = 0;
+        this.transaction_recovery_timeouts = new Map();
     }
 
     init(...args) {
@@ -98,10 +108,159 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const validated_trade_options = this.validateTradeOptions(tradeOptions);
 
         this.tradeOptions = { ...validated_trade_options, symbol: this.options.symbol };
+        this.concurrentTradeMode =
+            this.allowConcurrentTickTrades &&
+            !this.options.timeMachineEnabled &&
+            this.tradeOptions.duration_unit === 't' &&
+            Number(this.tradeOptions.duration) === 1 &&
+            Array.isArray(this.options.contractTypes) &&
+            this.options.contractTypes.length > 0 &&
+            this.options.contractTypes.every(contractType => ['CALL', 'PUT'].includes(contractType));
         this.store.dispatch(start());
         this.checkLimits(validated_trade_options);
 
         this.makeDirectPurchaseDecision();
+    }
+
+    canUseConcurrentTrades() {
+        return this.concurrentTradeMode;
+    }
+
+    publishConcurrentEvent(event) {
+        const waiter = this.concurrentEventWaiters.shift();
+        if (waiter && this.concurrentEvents.length === 0) {
+            waiter(this.prepareConcurrentEvent(event));
+            return;
+        }
+        this.concurrentEvents.push(event);
+    }
+
+    waitForConcurrentEvent() {
+        if (this.concurrentEvents.length > 0) {
+            return Promise.resolve(this.prepareConcurrentEvent(this.concurrentEvents.shift()));
+        }
+        return new Promise(resolve => this.concurrentEventWaiters.push(resolve));
+    }
+
+    prepareConcurrentEvent(event) {
+        this.currentConcurrentEvent = event;
+        if (event.type === 'tick') {
+            return { type: event.type, sequence: event.sequence };
+        }
+        if (event.type === 'settlement') {
+            return { type: event.type, contractId: event.contractId };
+        }
+        return { type: event.type };
+    }
+
+    beginConcurrentTick(event) {
+        this.concurrentTickSnapshot =
+            this.currentConcurrentEvent?.sequence === event.sequence ? this.currentConcurrentEvent.snapshot : null;
+        this.currentConcurrentTickSequence = event.sequence;
+    }
+
+    endConcurrentTick() {
+        this.concurrentTickSnapshot = null;
+        this.currentConcurrentTickSequence = null;
+        this.currentConcurrentEvent = null;
+    }
+
+    claimConcurrentTickPurchase() {
+        if (this.currentConcurrentTickSequence == null || !this.isCurrentConcurrentTick()) return false;
+        if (this.lastConcurrentPurchaseSequence === this.currentConcurrentTickSequence) return false;
+        this.lastConcurrentPurchaseSequence = this.currentConcurrentTickSequence;
+        return true;
+    }
+
+    isCurrentConcurrentTick(sequence = this.currentConcurrentTickSequence) {
+        return sequence === this.latestTickSequence;
+    }
+
+    registerConcurrentContract(buy, contractType) {
+        const contractId = String(buy.contract_id);
+        this.openConcurrentContracts.set(contractId, {
+            contract_id: buy.contract_id,
+            contract_type: contractType,
+            status: 'open',
+        });
+        this.contractId = buy.contract_id;
+    }
+
+    queueConcurrentSettlement(contract) {
+        const contractId = String(contract.contract_id);
+        const openContract = this.openConcurrentContracts.get(contractId);
+        if (!openContract || openContract.settlementQueued) return false;
+
+        this.openConcurrentContracts.set(contractId, {
+            ...openContract,
+            settlementQueued: true,
+            contract,
+        });
+        this.pendingConcurrentSettlements++;
+        this.publishConcurrentEvent({ type: 'settlement', contractId });
+        return true;
+    }
+
+    setConcurrentSettlement(contractId) {
+        const trackedContract = this.openConcurrentContracts.get(String(contractId))?.contract;
+        if (!trackedContract) {
+            throw new Error(`Missing settled contract ${contractId}`);
+        }
+        this.data.contract = trackedContract;
+        this.currentSettlementContract = trackedContract;
+        this.contractId = trackedContract.contract_id;
+        this.setContractFlags(trackedContract);
+    }
+
+    finishConcurrentSettlement(contractId) {
+        this.openConcurrentContracts.delete(String(contractId));
+        this.pendingConcurrentSettlements = Math.max(0, this.pendingConcurrentSettlements - 1);
+        this.currentSettlementContract = null;
+        this.contractId = Array.from(this.openConcurrentContracts.values()).pop()?.contract_id ?? '';
+        this.currentConcurrentEvent = null;
+        this.resolveConcurrentContractWaiters();
+    }
+
+    resolveConcurrentContractWaiters() {
+        if (
+            this.openConcurrentContracts.size === 0 &&
+            this.pendingConcurrentSettlements === 0 &&
+            this.pendingConcurrentPurchases === 0
+        ) {
+            this.concurrentContractWaiters.splice(0).forEach(resolve => resolve());
+        }
+    }
+
+    stopConcurrentTrading() {
+        if (this.concurrentTradingStopped) return;
+        this.concurrentTradingStopped = true;
+        this.store.dispatch(proposalsReady());
+        this.publishConcurrentEvent({ type: 'stop' });
+    }
+
+    shouldStopConcurrentTrading() {
+        return this.concurrentTradingStopped;
+    }
+
+    shouldExitConcurrentLoop() {
+        return (
+            this.concurrentTradingStopped &&
+            this.openConcurrentContracts.size === 0 &&
+            this.pendingConcurrentSettlements === 0 &&
+            this.pendingConcurrentPurchases === 0 &&
+            this.concurrentEvents.length === 0
+        );
+    }
+
+    waitForConcurrentContracts() {
+        if (
+            this.openConcurrentContracts.size === 0 &&
+            this.pendingConcurrentSettlements === 0 &&
+            this.pendingConcurrentPurchases === 0
+        ) {
+            return Promise.resolve();
+        }
+        return new Promise(resolve => this.concurrentContractWaiters.push(resolve));
     }
 
     loginAndGetBalance(token) {
@@ -121,16 +280,32 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             // solve the issue. This is a backup!
             const subscription = api_base.api.onMessage().subscribe(({ data }) => {
                 if (data.msg_type === 'transaction' && data.transaction.action === 'sell') {
-                    this.transaction_recovery_timeout = setTimeout(() => {
-                        const { contract } = this.data;
-                        const is_same_contract = contract.contract_id === data.transaction.contract_id;
-                        const is_open_contract = contract.status === 'open';
-                        if (is_same_contract && is_open_contract) {
-                            doUntilDone(() => {
-                                api_base.api.send({ proposal_open_contract: 1, contract_id: contract.contract_id });
-                            }, ['PriceMoved']);
+                    const transactionContractId = data.transaction.contract_id;
+                    const timeout = setTimeout(() => {
+                        const contract = this.concurrentTradeMode
+                            ? this.openConcurrentContracts.get(String(transactionContractId))
+                            : this.data.contract;
+                        const is_same_contract = this.concurrentTradeMode
+                            ? Boolean(contract)
+                            : contract.contract_id === transactionContractId;
+                        if (is_same_contract && contract.status === 'open') {
+                            doUntilDone(
+                                () =>
+                                    api_base.api.send({
+                                        proposal_open_contract: 1,
+                                        contract_id: transactionContractId,
+                                    }),
+                                ['PriceMoved']
+                            );
                         }
+                        this.transaction_recovery_timeouts.delete(String(transactionContractId));
                     }, 1500);
+
+                    if (this.concurrentTradeMode) {
+                        this.transaction_recovery_timeouts.set(String(transactionContractId), timeout);
+                    } else {
+                        this.transaction_recovery_timeout = timeout;
+                    }
                 }
                 resolve();
             });

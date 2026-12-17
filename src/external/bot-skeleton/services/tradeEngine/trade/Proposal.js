@@ -61,6 +61,21 @@ export default Engine =>
             this.requestProposals();
         }
 
+        waitForProposalsReady() {
+            if (!this.is_proposal_subscription_required || this.store.getState().proposalsReady) {
+                return Promise.resolve();
+            }
+
+            return new Promise(resolve => {
+                const unsubscribe = this.store.subscribe(() => {
+                    if (this.store.getState().proposalsReady) {
+                        unsubscribe();
+                        resolve();
+                    }
+                });
+            });
+        }
+
         requestProposals() {
             // Since there are two proposals (in most cases), an error may be logged twice, to avoid this
             // flip this boolean on error.

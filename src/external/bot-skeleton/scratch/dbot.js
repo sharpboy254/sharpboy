@@ -276,6 +276,14 @@ class DBot {
             api_base.is_stopping = false;
             const code = this.generateCode();
             if (!this.interpreter.bot.tradeEngine.checkTicksPromiseExists()) this.interpreter = Interpreter();
+            const has_during_purchase_conditions = this.workspace
+                .getBlocksByType('during_purchase', false)
+                .some(
+                    block =>
+                        block.isEnabled() &&
+                        Boolean(block.getInputTargetBlock('DURING_PURCHASE_STACK'))
+                );
+            this.interpreter.bot.tradeEngine.allowConcurrentTickTrades = !has_during_purchase_conditions;
 
             this.is_bot_running = true;
 
@@ -305,6 +313,7 @@ class DBot {
             var BinaryBotPrivateDuringPurchase;
             var BinaryBotPrivateAfterPurchase;
             var BinaryBotPrivateLastTickTime;
+            var BinaryBotPrivateLastTickQuote;
             var BinaryBotPrivateTickAnalysisList = [];
             var BinaryBotPrivateHasCalledTradeOptions = false;
 
@@ -327,16 +336,20 @@ class DBot {
                 return false;
             }
             function BinaryBotPrivateTickAnalysis() {
-                var currentTickTime = Bot.getLastTick(true);
-                while (currentTickTime === 'MarketIsClosed') {
+                var currentTick = Bot.getLastTick(true);
+                while (currentTick === 'MarketIsClosed') {
                     sleep(5);
-                    currentTickTime = Bot.getLastTick(true);
+                    currentTick = Bot.getLastTick(true);
                 }
-                currentTickTime = currentTickTime.epoch;
-                if (currentTickTime === BinaryBotPrivateLastTickTime) {
+                var currentTickTime = currentTick.epoch;
+                if (
+                    currentTickTime === BinaryBotPrivateLastTickTime &&
+                    currentTick.quote === BinaryBotPrivateLastTickQuote
+                ) {
                     return;
                 }
                 BinaryBotPrivateLastTickTime = currentTickTime;
+                BinaryBotPrivateLastTickQuote = currentTick.quote;
                 for (var BinaryBotPrivateI = 0; BinaryBotPrivateI < BinaryBotPrivateTickAnalysisList.length; BinaryBotPrivateI++) {
                     BinaryBotPrivateRun(BinaryBotPrivateTickAnalysisList[BinaryBotPrivateI]);
                 }
@@ -350,6 +363,27 @@ class DBot {
                 if (!BinaryBotPrivateHasCalledTradeOptions) {
                     sleep(1);
                     continue;
+                }
+                if (Bot.canUseConcurrentTrades()) {
+                    while (!Bot.shouldExitConcurrentLoop()) {
+                        var concurrentEvent = Bot.waitForConcurrentEvent();
+                        if (concurrentEvent.type === 'tick') {
+                            Bot.beginConcurrentTick(concurrentEvent);
+                            BinaryBotPrivateTickAnalysis();
+                            if (!Bot.shouldStopConcurrentTrading()) {
+                                BinaryBotPrivateRun(BinaryBotPrivateStart);
+                                BinaryBotPrivateRun(BinaryBotPrivateBeforePurchase);
+                            }
+                            Bot.endConcurrentTick();
+                        } else if (concurrentEvent.type === 'settlement') {
+                            Bot.setConcurrentSettlement(concurrentEvent.contractId);
+                            if (!BinaryBotPrivateRun(BinaryBotPrivateAfterPurchase)) {
+                                Bot.stopConcurrentTrading();
+                            }
+                            Bot.finishConcurrentSettlement(concurrentEvent.contractId);
+                        }
+                    }
+                    break;
                 }
                 while (watch('before')) {
                     BinaryBotPrivateTickAnalysis();

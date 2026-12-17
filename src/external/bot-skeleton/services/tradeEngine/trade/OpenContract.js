@@ -16,10 +16,34 @@ export default Engine =>
                     }
 
                     this.setContractFlags(contract);
-
                     this.data.contract = contract;
 
                     broadcastContract({ accountID: api_base.account_info.loginid, ...contract });
+
+                    if (this.concurrentTradeMode) {
+                        const contractId = String(contract.contract_id);
+                        this.openConcurrentContracts.set(contractId, {
+                            ...this.openConcurrentContracts.get(contractId),
+                            status: contract.status,
+                            contract,
+                        });
+
+                        if (this.isSold) {
+                            const timeout = this.transaction_recovery_timeouts.get(contractId);
+                            if (timeout) {
+                                clearTimeout(timeout);
+                                this.transaction_recovery_timeouts.delete(contractId);
+                            }
+                            this.updateTotals(contract);
+                            contractStatus({
+                                id: 'contract.sold',
+                                data: contract.transaction_ids?.sell,
+                                contract,
+                            });
+                            this.queueConcurrentSettlement(contract);
+                        }
+                        return;
+                    }
 
                     if (this.isSold) {
                         this.contractId = '';
@@ -60,6 +84,10 @@ export default Engine =>
         }
 
         expectedContractId(contractId) {
+            if (this.concurrentTradeMode) {
+                const openContract = this.openConcurrentContracts.get(String(contractId));
+                return Boolean(openContract && !openContract.settlementQueued);
+            }
             return this.contractId && contractId === this.contractId;
         }
 

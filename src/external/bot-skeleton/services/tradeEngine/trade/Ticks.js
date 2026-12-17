@@ -23,12 +23,22 @@ export default Engine =>
                     key: tickListenerKey,
                 });
                 const callback = ticks => {
+                    const tick = getLast(ticks);
+                    if (!tick) return;
+                    const sequence = (this.latestTickSequence || 0) + 1;
+                    this.latestTickSequence = sequence;
                     if (this.is_proposal_subscription_required) {
                         this.checkProposalReady();
                     }
-                    const lastTick = ticks.slice(-1)[0];
-                    const { epoch } = lastTick;
-                    this.store.dispatch({ type: constants.NEW_TICK, payload: epoch });
+                    this.store.dispatch({ type: constants.NEW_TICK, payload: { epoch: tick.epoch, sequence } });
+                    if (this.concurrentTradeMode) {
+                        this.publishConcurrentEvent({
+                            type: 'tick',
+                            tick,
+                            sequence,
+                            snapshot: ticksService.getSnapshot(symbol),
+                        });
+                    }
                 };
 
                 const key = await ticksService.monitor({ symbol, callback });
@@ -42,23 +52,27 @@ export default Engine =>
 
         getTicks(toString = false) {
             return new Promise(resolve => {
-                this.$scope.ticksService.request({ symbol: this.symbol }).then(ticks => {
-                    const ticks_list = ticks.map(tick => {
-                        if (toString) {
-                            return tick.quote.toFixed(this.getPipSize());
-                        }
-                        return tick.quote;
-                    });
+                const ticks = this.concurrentTickSnapshot?.ticks;
+                (ticks ? Promise.resolve(ticks) : this.$scope.ticksService.request({ symbol: this.symbol })).then(
+                    tick_list => {
+                        const ticks_list = tick_list.map(tick => {
+                            if (toString) {
+                                return tick.quote.toFixed(this.getPipSize());
+                            }
+                            return tick.quote;
+                        });
 
-                    resolve(ticks_list);
-                });
+                        resolve(ticks_list);
+                    }
+                );
             });
         }
 
         getLastTick(raw, toString = false) {
             return new Promise((resolve, reject) =>
-                this.$scope.ticksService
-                    .request({ symbol: this.symbol })
+                (this.concurrentTickSnapshot?.ticks
+                    ? Promise.resolve(this.concurrentTickSnapshot.ticks)
+                    : this.$scope.ticksService.request({ symbol: this.symbol }))
                     .then(ticks => {
                         try {
                             let last_tick = raw ? getLast(ticks) : getLast(ticks).quote;
@@ -99,14 +113,20 @@ export default Engine =>
 
         checkDirection(dir) {
             return new Promise(resolve =>
-                this.$scope.ticksService
-                    .request({ symbol: this.symbol })
+                (this.concurrentTickSnapshot?.ticks
+                    ? Promise.resolve(this.concurrentTickSnapshot.ticks)
+                    : this.$scope.ticksService.request({ symbol: this.symbol }))
                     .then(ticks => resolve(getDirection(ticks) === dir))
             );
         }
 
         getOhlc(args) {
             const { granularity = this.options.candleInterval || 60, field } = args || {};
+
+            const candles = this.concurrentTickSnapshot?.candles?.get(Number(granularity));
+            if (candles) {
+                return Promise.resolve(field ? candles.map(candle => candle[field]) : candles);
+            }
 
             return new Promise(resolve =>
                 this.$scope.ticksService
