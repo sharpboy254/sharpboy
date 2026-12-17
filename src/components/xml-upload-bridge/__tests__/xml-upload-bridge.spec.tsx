@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import FloatingXmlUpload from '../floating-xml-upload';
+import XmlUploadBridge from '../xml-upload-bridge';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { useStore } from '@/hooks/useStore';
@@ -12,17 +12,6 @@ jest.mock('@/components/bot-notification/bot-notification', () => ({ botNotifica
 jest.mock('@/components/bot-notification/bot-notification-utils', () => ({
     notification_message: () => ({ xml_import_error: 'Unsupported XML file' }),
 }));
-jest.mock('@deriv/quill-icons/LabelPaired', () => ({
-    LabelPairedFolderOpenMdRegularIcon: () => null,
-}));
-jest.mock('@/components/shared_ui/button', () => {
-    const React = require('react');
-    return {
-        __esModule: true,
-        default: ({ text, onClick, ...props }: { text: string; onClick: () => void; [key: string]: unknown }) =>
-            React.createElement('button', { onClick, 'aria-label': props['aria-label'] }, text),
-    };
-});
 
 const mockDashboard = {
     setActiveTab: jest.fn(),
@@ -32,10 +21,10 @@ const mockLoadModal = {
     is_load_modal_open: false,
     setActiveTabIndex: jest.fn(),
     toggleTourLoadModal: jest.fn(),
-    handleLocalFile: jest.fn(() => true),
+    handleLocalFile: jest.fn((_file: File, _dropEvent: DragEvent | null) => true),
 };
 
-describe('FloatingXmlUpload', () => {
+describe('XmlUploadBridge', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockLoadModal.is_load_modal_open = false;
@@ -47,22 +36,25 @@ describe('FloatingXmlUpload', () => {
         (useDevice as jest.Mock).mockReturnValue({ isDesktop: true });
     });
 
-    it('opens the local strategy import when a file is selected', () => {
-        render(<FloatingXmlUpload />);
-        const file = new File(['<xml></xml>'], 'strategy.xml', { type: 'application/xml' });
-
-        fireEvent.change(screen.getByTestId('floating-xml-upload-input'), {
-            target: { files: [file] },
+    it('imports XML pasted from the noVNC clipboard', () => {
+        render(<XmlUploadBridge />);
+        fireEvent.paste(window, {
+            clipboardData: {
+                getData: () => '<xml></xml>',
+            },
         });
 
         expect(mockDashboard.setActiveTab).toHaveBeenCalledWith(DBOT_TABS.BOT_BUILDER);
         expect(mockLoadModal.setActiveTabIndex).toHaveBeenCalledWith(1);
         expect(mockLoadModal.toggleTourLoadModal).toHaveBeenCalledWith(true);
-        expect(mockLoadModal.handleLocalFile).toHaveBeenCalledWith(file, null);
+        const [file, dropEvent] = mockLoadModal.handleLocalFile.mock.calls[0];
+        expect(file.name).toBe('uploaded-strategy.xml');
+        expect(file.type).toBe('application/xml');
+        expect(dropEvent).toBeNull();
     });
 
     it('shows a page-wide drop target and imports a dropped XML file', () => {
-        render(<FloatingXmlUpload />);
+        render(<XmlUploadBridge />);
         const file = new File(['<xml></xml>'], 'strategy.xml', { type: 'application/xml' });
 
         fireEvent.dragOver(window, { dataTransfer: { types: ['Files'] } });
@@ -74,9 +66,20 @@ describe('FloatingXmlUpload', () => {
         expect(mockLoadModal.toggleTourLoadModal).toHaveBeenCalledWith(true);
     });
 
+    it('ignores pasted text that is not Blockly XML', () => {
+        render(<XmlUploadBridge />);
+        fireEvent.paste(window, {
+            clipboardData: {
+                getData: () => 'ordinary clipboard text',
+            },
+        });
+
+        expect(mockLoadModal.handleLocalFile).not.toHaveBeenCalled();
+    });
+
     it('shows an error notification when the dropped file is not XML', () => {
         mockLoadModal.handleLocalFile.mockReturnValueOnce(false);
-        render(<FloatingXmlUpload />);
+        render(<XmlUploadBridge />);
 
         fireEvent.drop(window, {
             dataTransfer: {

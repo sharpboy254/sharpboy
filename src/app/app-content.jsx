@@ -4,8 +4,8 @@ import { ToastContainer } from 'react-toastify';
 import AuthLoadingWrapper from '@/components/auth-loading-wrapper';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import useLiveChat from '@/components/chat/useLiveChat';
-import FloatingXmlUpload from '@/components/floating-xml-upload/floating-xml-upload';
 import ChunkLoader from '@/components/loader/chunk-loader';
+import XmlUploadBridge from '@/components/xml-upload-bridge/xml-upload-bridge';
 import { getUrlBase } from '@/components/shared';
 import TransactionDetailsModal from '@/components/transaction-details';
 import { api_base, ApiHelpers, ServerTime } from '@/external/bot-skeleton';
@@ -216,6 +216,7 @@ const AppContent = observer(() => {
 
     return (
         <React.Fragment>
+            <XmlUploadBridge />
             {PreviewBranding && (
                 <Suspense fallback={null}>
                     <PreviewBranding uiReady={!is_loading} />
@@ -231,7 +232,6 @@ const AppContent = observer(() => {
                             <Audio />
                             <Main />
                             <BotBuilder />
-                            <FloatingXmlUpload />
                             <BotStopped />
                             <TransactionDetailsModal />
                             <ToastContainer limit={3} draggable={false} />
